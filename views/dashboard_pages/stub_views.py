@@ -23,7 +23,7 @@ class StubView(ft.Column):
         ]
 
 
-def neural_view(page=None):
+def neural_view(page=None, account=None):
     return StubView(
         "Нейронка", "auto_awesome",
         "Находит среди сообщений и вложений задания и помогает с ними разобраться.",
@@ -33,7 +33,7 @@ def neural_view(page=None):
          "показать, какие задания из чата модель может решить"])
 
 
-def parser_view(page=None):
+def parser_view(page=None, account=None):
     return StubView(
         "Парсер", "event_note",
         "Собирает все даты из базы сообщений в наглядный еженедельник.",
@@ -42,7 +42,7 @@ def parser_view(page=None):
          "подставлять время выполнения из раздела «Нейронка» (когда начинать, чтобы успеть)"])
 
 
-def reminder_view(page=None):
+def reminder_view(page=None, account=None):
     return StubView(
         "Напоминалка", "notifications_active",
         "Сообщает о важном, не заставляя пролистывать чаты.",

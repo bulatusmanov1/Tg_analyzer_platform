@@ -1,22 +1,20 @@
 import flet as ft
 
 import context
-from views import ui
-from views.ui import muted, title, card
+from views.ui import RED, card, muted, palette, report_error, title
 
 
 class LoginView(ft.Container):
     """
-    Вход и регистрация. После успеха id пользователя запоминается в client_storage
-    и пользователя перекидывает в рабочую область
+    Вход и регистрация. После входа сервер выдаёт токен сессии.
     """
 
-    def __init__(self, page: ft.Page):
+    def __init__(self, page: ft.Page, notice: str = ""):
         super().__init__()
         self.app_page = page
         self.register_mode = False
         self.expand = True
-        self.bgcolor = ui.PAPER
+        self.bgcolor = palette(page)["PAPER"]
         self.alignment = ft.alignment.center
 
         self.name = ft.TextField(label="Имя", visible=False, on_submit=self.submit)
@@ -24,7 +22,7 @@ class LoginView(ft.Container):
         self.password = ft.TextField(label="Пароль", password=True, can_reveal_password=True, on_submit=self.submit)
         self.password2 = ft.TextField(label="Повторите пароль", password=True, can_reveal_password=True,
                                       visible=False, on_submit=self.submit)
-        self.error = ft.Text("", color="#C8423B", size=13)
+        self.error = ft.Text(notice, color=RED, size=13)
         self.heading = title("Вход в TG Radar")
         self.submit_button = ft.FilledButton("Войти", on_click=self.submit, width=320, height=42)
         self.switch_button = ft.TextButton("Нет аккаунта? Зарегистрироваться", on_click=self.toggle_mode)
@@ -50,17 +48,23 @@ class LoginView(ft.Container):
 
     def submit(self, e):
         login, password = self.login.value or "", self.password.value or ""
-        if self.register_mode:
-            if password != (self.password2.value or ""):
-                self.error.value = "Пароли не совпадают"
-                self.update()
+        try:
+            if self.register_mode:
+                if password != (self.password2.value or ""):
+                    self.show_error("Пароли не совпадают")
+                    return
+                user, error = context.users.register(login, password, self.name.value or "")
+            else:
+                user, error = context.users.authenticate(login, password)
+            if user is None:
+                self.show_error(error)
                 return
-            user, error = context.users.register(login, password, self.name.value or "")
-        else:
-            user, error = context.users.authenticate(login, password)
-        if user is None:
-            self.error.value = error
-            self.update()
+            context.start_session(self.app_page, user)
+        except Exception as error:
+            report_error(self.app_page, error, self.show_error)
             return
-        self.app_page.client_storage.set("user_id", user["id"])
         self.app_page.go("/dashboard/radar")
+
+    def show_error(self, message: str):
+        self.error.value = message
+        self.update()

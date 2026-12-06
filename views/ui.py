@@ -1,4 +1,11 @@
+import logging
+import re
+import sqlite3
+
 import flet as ft
+
+from context import SessionExpired
+from main import RadarError
 
 # ---------- темы ----------
 # Режим: светлая, тёмная или как в системе. Акцент: цвет кнопок, значков и полос.
@@ -18,17 +25,14 @@ PALETTES = {
              "SIDEBAR": "#0A0E14", "SIDEBAR_ACTIVE": "#1B2638", "ON_TEAL": "#0F141C"},
 }
 
-# Цвета, зависящие от темы. Экраны читают их как ui.NAVY и т.п. в момент построения,
-# поэтому после смены темы достаточно перестроить экран (это делает rerender)
-NAVY = PALETTES["light"]["NAVY"]  # основной цвет текста
-PAPER = PALETTES["light"]["PAPER"]  # фон страницы
-SURFACE = PALETTES["light"]["SURFACE"]  # фон карточек
-MUTED = PALETTES["light"]["MUTED"]  # второстепенный текст
-LINE = PALETTES["light"]["LINE"]  # границы
-SIDEBAR = PALETTES["light"]["SIDEBAR"]  # фон бокового меню
-SIDEBAR_ACTIVE = PALETTES["light"]["SIDEBAR_ACTIVE"]
-ON_TEAL = PALETTES["light"]["ON_TEAL"]  # текст на акцентном фоне
-TEAL = ACCENTS["teal"][1]  # акцентный цвет (имя осталось от первой версии)
+# Роли цветов разрешаются из темы текущей страницы Flet.
+NAVY = ft.Colors.ON_SURFACE
+SURFACE = ft.Colors.SURFACE
+MUTED = ft.Colors.ON_SURFACE_VARIANT
+LINE = ft.Colors.OUTLINE
+SIDEBAR = ft.Colors.INVERSE_SURFACE
+ON_TEAL = ft.Colors.ON_PRIMARY
+TEAL = ft.Colors.PRIMARY
 
 # Цвета статусов одинаково читаются на любой теме
 AMBER = "#E3A02F"
@@ -40,17 +44,6 @@ LEVEL_COLORS = {"past": "#9AA3AF", "urgent": RED, "soon": AMBER, "later": GREEN}
 LEVEL_LABELS = {"past": "прошёл", "urgent": "срочно", "soon": "скоро", "later": "позже"}
 KIND_LABELS = {"deadline": "дедлайн", "event": "событие"}
 
-_rerender = None
-
-
-def set_rerender(callback):
-    """
-    Приложение регистрирует функцию, которая перестраивает текущий экран (после смены темы)
-    """
-    global _rerender
-    _rerender = callback
-
-
 def saved_theme(page: ft.Page) -> tuple[str, str]:
     mode = page.client_storage.get("theme_mode")
     accent = page.client_storage.get("theme_accent")
@@ -58,28 +51,30 @@ def saved_theme(page: ft.Page) -> tuple[str, str]:
 
 
 def is_dark(page: ft.Page) -> bool:
-    mode, _ = saved_theme(page)
-    if mode == "system":
-        return page.platform_brightness == ft.Brightness.DARK
-    return mode == "dark"
+    return page.theme_mode == ft.ThemeMode.DARK
+
+
+def palette(page: ft.Page) -> dict[str, str]:
+    return PALETTES["dark" if is_dark(page) else "light"]
 
 
 def apply_theme(page: ft.Page):
     """
     Читает сохранённый выбор, обновляет палитру и тему страницы
     """
-    global NAVY, PAPER, SURFACE, MUTED, LINE, SIDEBAR, SIDEBAR_ACTIVE, ON_TEAL, TEAL
-    _, accent = saved_theme(page)
-    dark = is_dark(page)
-    palette = PALETTES["dark" if dark else "light"]
-    NAVY, PAPER, SURFACE = palette["NAVY"], palette["PAPER"], palette["SURFACE"]
-    MUTED, LINE = palette["MUTED"], palette["LINE"]
-    SIDEBAR, SIDEBAR_ACTIVE, ON_TEAL = palette["SIDEBAR"], palette["SIDEBAR_ACTIVE"], palette["ON_TEAL"]
-    TEAL = ACCENTS[accent][2 if dark else 1]
+    mode, accent = saved_theme(page)
+    dark = mode == "dark" or (mode == "system" and page.platform_brightness == ft.Brightness.DARK)
     page.theme_mode = ft.ThemeMode.DARK if dark else ft.ThemeMode.LIGHT
-    page.theme = ft.Theme(color_scheme_seed=TEAL)
-    page.dark_theme = ft.Theme(color_scheme_seed=TEAL)
-    page.bgcolor = PAPER
+    colors = palette(page)
+    primary = ACCENTS[accent][2 if dark else 1]
+    theme = ft.Theme(color_scheme_seed=primary, color_scheme=ft.ColorScheme(
+        primary=primary, on_primary=colors["ON_TEAL"], background=colors["PAPER"],
+        surface=colors["SURFACE"], on_surface=colors["NAVY"], on_surface_variant=colors["MUTED"],
+        outline=colors["LINE"], inverse_surface=colors["SIDEBAR"],
+    ))
+    page.theme = theme
+    page.dark_theme = theme
+    page.bgcolor = colors["PAPER"]
 
 
 def set_theme(page: ft.Page, mode: str = None, accent: str = None):
@@ -91,8 +86,10 @@ def set_theme(page: ft.Page, mode: str = None, accent: str = None):
     if accent in ACCENTS:
         page.client_storage.set("theme_accent", accent)
     apply_theme(page)
-    if _rerender:
-        _rerender()
+    if page.on_route_change is not None:
+        page.on_route_change(ft.RouteChangeEvent(route=page.route))
+    else:
+        page.update()
 
 
 # ---------- общие элементы ----------
@@ -126,6 +123,34 @@ def hint(text: str, icon: str = "info_outline") -> ft.Control:
 
 def snack(page: ft.Page, text: str, error: bool = False):
     page.open(ft.SnackBar(ft.Text(text, color="white"), bgcolor=RED if error else SIDEBAR))
+
+
+def error_text(error: Exception) -> str:
+    if isinstance(error, RadarError):
+        return str(error)
+    if isinstance(error, re.error):
+        return "Проверьте регулярные выражения в config.py и повторите действие."
+    logging.getLogger(__name__).error("TG Radar operation failed", exc_info=error)
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return "База данных занята. Подождите несколько секунд и повторите действие."
+        return "Нет доступа к базе данных. Проверьте файл базы и повторите действие."
+    return "Не удалось выполнить действие. Повторите попытку."
+
+
+def report_error(page: ft.Page, error: Exception, show=None):
+    if isinstance(error, SessionExpired):
+        page.go("/login")
+    elif show:
+        show(error_text(error))
+    else:
+        snack(page, error_text(error), error=True)
+
+
+def error_state(text: str, retry) -> ft.Control:
+    return card(ft.Column([ft.Text(text, color=RED), ft.OutlinedButton("Повторить", on_click=retry)]))
+
 
 
 def empty_state(text: str, action_text: str = None, on_action=None) -> ft.Control:

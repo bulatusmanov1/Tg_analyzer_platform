@@ -12,17 +12,21 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import config
-from database import Telegram_DB
+from database import CLI_OWNER, Telegram_DB
 from filters import Message_Filters
 from tg_import import Telegram_Export_Parser
 
 
+class RadarError(Exception):
+    """Ошибка ввода или настройки, которую можно показать пользователю."""
+
+
 class TG_Radar:
-    def __init__(self):
+    def __init__(self, owner_id: int = CLI_OWNER, db_path: str = None):
         """
         Главный класс: связывает импорт, базу данных и фильтры, выполняет команды из терминала
         """
-        self.db = Telegram_DB(config.DB_PATH)
+        self.db = Telegram_DB(db_path or config.DB_PATH, owner_id)
 
     def short(self, text, length: int = config.TEXT_WIDTH) -> str:
         """
@@ -100,53 +104,49 @@ class TG_Radar:
             self.db.save_score(msg["id"], verdict["score"], verdict["reasons"], verdict["is_question"])
             if only_new:
                 self.db.insert_deadlines(msg["id"], verdict["deadlines"])
-        self.db.commit()
         self.db.update_answered()
         return len(messages)
 
     def cmd_import(self, args):
+        print(self.import_file(" ".join(args) if args else config.EXPORT_PATH))
+
+    def import_file(self, path: str) -> str:
         """
         Импорт result.json: сообщения -> база -> админы -> оценка новых сообщений
         """
-        path = " ".join(args) if args else config.EXPORT_PATH
-        if not os.path.exists(path):
-            print(f"Файл не найден: {path}")
-            return
+        lines = []
         if not config.MY_USER_ID:
-            print("! MY_USER_ID в config.py не задан: не будут работать 'ответ мне' и 'вопросы без ответа'")
+            lines.append("! MY_USER_ID в config.py не задан: определение ответов ограничено.")
 
         parser = Telegram_Export_Parser(config.MY_USER_ID)
         try:
             chats = parser.parse(path)
-        except FileNotFoundError:
-            print(f"В папке {path} нет файла result.json")
-            return
-        except PermissionError:
-            print(f"Нет доступа к файлу {path}")
-            return
-        except UnicodeDecodeError:
-            print("Файл не в кодировке UTF-8 — это не экспорт Telegram")
-            return
-        except json.JSONDecodeError:
-            print("Файл не является JSON. При экспорте нужно выбрать формат «Машиночитаемый JSON», а не HTML")
-            return
-        except KeyError as e:
-            print(f"В файле не хватает поля {e}. Это точно экспорт Telegram Desktop?")
-            return
-        except (TypeError, AttributeError):
-            print("Неожиданная структура файла. Это точно экспорт Telegram Desktop?")
-            return
+        except FileNotFoundError as e:
+            raise RadarError("Файл не найден. Выберите result.json ещё раз.") from e
+        except OSError as e:
+            raise RadarError("Не удалось прочитать файл. Проверьте доступ к нему и повторите загрузку.") from e
+        except UnicodeDecodeError as e:
+            raise RadarError("Файл должен быть в кодировке UTF-8.") from e
+        except json.JSONDecodeError as e:
+            raise RadarError("Файл повреждён или имеет другой формат. В Telegram выберите «Машиночитаемый JSON».") from e
+        except (KeyError, TypeError, AttributeError, ValueError, RecursionError) as e:
+            raise RadarError("Структура файла не соответствует экспорту Telegram Desktop.") from e
         if not chats:
-            print("В файле не найдено ни одного подходящего чата (проверьте WATCH_CHATS в config.py)")
-            return
+            raise RadarError("В экспорте нет подходящих чатов. Проверьте файл и WATCH_CHATS в config.py.")
 
-        for chat_id, name, records, admins in chats:
-            added = self.db.insert_messages(records)
-            self.db.mark_admins(chat_id, admins)
-            print(f"  {self.short(name, config.PLACE_WIDTH):<{config.PLACE_WIDTH}} "
-                  f"сообщений: {len(records)}, новых: {added}, админов: {len(admins)}")
-        scored = self.score_messages(only_new=True)
-        print(f"Оценено новых сообщений: {scored}. Сводка за последний день: day")
+        try:
+            with self.db.transaction():
+                for chat_id, name, records, admins in chats:
+                    added = self.db.insert_messages(records)
+                    self.db.mark_admins(chat_id, admins)
+                    lines.append(f"{self.short(name, config.PLACE_WIDTH):<{config.PLACE_WIDTH}} "
+                                 f"сообщений: {len(records)}, новых: {added}, админов: {len(admins)}")
+                scored = self.score_messages(only_new=True)
+        except (ValueError, OverflowError, sqlite3.IntegrityError, sqlite3.InterfaceError,
+                sqlite3.ProgrammingError, sqlite3.DataError) as e:
+            raise RadarError("В экспорте есть некорректные данные. Импорт отменён. Попробуйте новый экспорт.") from e
+        lines.append(f"Оценено новых сообщений: {scored}")
+        return "\n".join(lines)
 
     def cmd_day(self, args):
         """
@@ -343,16 +343,19 @@ class TG_Radar:
                 print("Не удалось открыть картинку автоматически — откройте файл вручную")
 
     def cmd_rescore(self, args):
+        print(self.rescore())
+
+    def rescore(self) -> str:
         """
         Перечитать config.py и пересчитать оценки всех сообщений — без перезапуска программы
         """
         try:
             importlib.reload(config)
         except (SyntaxError, NameError) as e:
-            print(f"Ошибка в config.py, изменения не применены: {e}")
-            return
-        count = self.score_messages(only_new=False)
-        print(f"Пересчитано сообщений: {count}")
+            raise RadarError("Не удалось перечитать config.py. Проверьте настройки и повторите пересчёт.") from e
+        with self.db.transaction():
+            count = self.score_messages(only_new=False)
+        return f"Пересчитано сообщений: {count}"
 
     def cmd_help(self, args):
         """
@@ -409,8 +412,10 @@ class TG_Radar:
                 continue
             try:
                 commands[name][0](args)
+            except RadarError as e:
+                print(f"! {e}")
             except sqlite3.Error as e:
-                print(f"! Ошибка базы данных: {e}. Если таблиц нет — выполните python init_db.py")
+                print(f"! Ошибка базы данных: {e}")
             except re.error as e:
                 print(f"! Неправильное регулярное выражение в config.py (KEYWORDS или MY_NAMES): {e}")
             except KeyboardInterrupt:
@@ -427,11 +432,12 @@ def main():
     except sqlite3.Error as e:
         print(f"Не удалось открыть базу {config.DB_PATH}: {e}")
         sys.exit(1)
-    if not app.db.tables_exist():
-        print(f"В {config.DB_PATH} нет таблиц. Сначала выполните: python init_db.py")
-        sys.exit(1)
     try:
+        app.db.initialize()
         app.run()
+    except sqlite3.Error as e:
+        print(f"Ошибка базы данных {config.DB_PATH}: {e}")
+        sys.exit(1)
     finally:
         app.db.close()
 

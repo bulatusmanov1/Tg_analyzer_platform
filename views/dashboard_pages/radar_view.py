@@ -3,9 +3,9 @@ from datetime import datetime, timedelta
 import flet as ft
 
 import config
-import context
-from views import ui
-from views.ui import AMBER, GREEN, KIND_LABELS, LEVEL_COLORS, LEVEL_LABELS, card, empty_state, message_list, muted, short, snack, title
+from context import Account, SessionExpired
+from views.ui import (GREEN, KIND_LABELS, LEVEL_COLORS, LEVEL_LABELS, LINE, NAVY, RED, SURFACE, TEAL, card,
+                      empty_state, error_state, error_text, hint, message_list, muted, report_error, short, snack, title)
 
 
 class RadarView(ft.Column):
@@ -16,13 +16,15 @@ class RadarView(ft.Column):
     TABS = ["Сводка дня", "Важное", "Дедлайны", "Без ответа", "Поиск", "Участники"]
     SEARCH_EXAMPLES = ["дедлайн", "экзамен", "перенос", "ведомость", "ДЗ"]
 
-    def __init__(self, page: ft.Page):
+    def __init__(self, page: ft.Page, account: Account):
         super().__init__(expand=True, spacing=12)
         self.app_page = page
+        self.account = account
         self.day_query = None
         self.important_days = str(config.IMPORTANT_DEFAULT_DAYS)
         self.deadlines_all = False
         self.deadlines_past = True
+        self.deadline_error = ""
         self.search_query = ""
 
         self.body = ft.Container(expand=True)
@@ -30,7 +32,7 @@ class RadarView(ft.Column):
                             tabs=[ft.Tab(text=name) for name in self.TABS])
         self.rescore_button = ft.IconButton("refresh", tooltip="Пересчитать оценки (после правки config.py)",
                                             on_click=self.rescore)
-        totals = context.radar.totals()
+        totals = self.account.radar().totals()
         if totals is None:
             subtitle = "В базе пока нет сообщений"
         else:
@@ -48,32 +50,47 @@ class RadarView(ft.Column):
 
     # ---------- переключение ----------
     def build_tab(self, index: int) -> ft.Control:
-        return [self.tab_day, self.tab_important, self.tab_deadlines,
-                self.tab_unanswered, self.tab_search, self.tab_senders][index]()
+        try:
+            return [self.tab_day, self.tab_important, self.tab_deadlines,
+                    self.tab_unanswered, self.tab_search, self.tab_senders][index]()
+        except SessionExpired:
+            raise
+        except Exception as error:
+            return self.column([error_state(error_text(error), lambda e: self.refresh())])
 
     def on_tab(self, e):
+        self.deadline_error = ""
         self.refresh()
 
     def refresh(self):
-        self.body.content = self.build_tab(self.tabs.selected_index)
+        if self.body not in self.controls:
+            return
+        try:
+            self.body.content = self.build_tab(self.tabs.selected_index)
+        except SessionExpired as error:
+            report_error(self.app_page, error)
+            return
         self.body.update()
 
     def column(self, controls: list) -> ft.Column:
-        # небольшой отступ сверху: плавающая подпись поля («Дата», «Поиск...») выступает над его рамкой,
-        # и без запаса прокручиваемая колонка её обрезает
+        # Отступ нужен для плавающих подписей полей в прокручиваемой колонке.
         return ft.Column([ft.Container(height=8), *controls], spacing=10, expand=True, scroll=ft.ScrollMode.AUTO)
 
     def field(self, **kwargs) -> ft.TextField:
         return ft.TextField(dense=True, content_padding=ft.padding.symmetric(horizontal=12, vertical=10), **kwargs)
 
     def heading(self, text: str) -> ft.Text:
-        return ft.Text(text, size=16, weight=ft.FontWeight.W_600, color=ui.NAVY)
+        return ft.Text(text, size=16, weight=ft.FontWeight.W_600, color=NAVY)
 
     # ---------- подробности и пересчёт ----------
     def open_message(self, ref: int):
-        msg = context.radar.message(ref)
+        try:
+            msg = self.account.radar().message(ref)
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
         if msg is None:
-            snack(self.app_page, "Сообщение не найдено", error=True)
+            snack(self.app_page, "Сообщение недоступно или больше не существует.", error=True)
             return
         reasons = msg["reasons"] or ["ни один фильтр не сработал"]
         controls = [muted(f"{msg['place']}  ·  {msg['sender']}  ·  {msg['date']}"),
@@ -93,8 +110,12 @@ class RadarView(ft.Column):
         self.app_page.open(dialog)
 
     def rescore(self, e):
-        log = context.radar.rescore()
-        snack(self.app_page, log or "Готово")
+        try:
+            log = self.account.radar().rescore()
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
+        snack(self.app_page, log)
         self.refresh()
 
     # ---------- сводка дня ----------
@@ -110,27 +131,27 @@ class RadarView(ft.Column):
     def tab_day(self) -> ft.Control:
         error = ""
         try:
-            summary = context.radar.day_summary(self.day_query)
+            summary = self.account.radar().day_summary(self.day_query)
         except ValueError:
             summary, error = None, "Не понял дату. Примеры: 22.10, 22.10.2026"
         field = self.field(label="Дата", value=self.day_query or (summary["day_label"] if summary else ""),
                            width=150, on_submit=lambda e: self.go_day(e.control.value), hint_text="22.10")
-        controls = [ui.hint("Что писали в выбранный день, что из этого важное, какие даты нашлись в сообщениях и какие "
-                            "вопросы ждут вашего ответа. Стрелки листают дни, дату можно ввести вручную: "
-                            "22.10 или 22.10.2026."), ft.Row([
+        controls = [hint("Что писали в выбранный день, что из этого важное, какие даты нашлись в сообщениях "
+                         "и какие вопросы ждут вашего ответа. Стрелки листают дни, дату можно ввести вручную "
+                         "в формате 22.10 или 22.10.2026."), ft.Row([
             ft.IconButton("chevron_left", tooltip="Предыдущий день", disabled=summary is None,
                           on_click=lambda e: self.shift_day(summary["day"], -1)),
             field,
             ft.IconButton("chevron_right", tooltip="Следующий день", disabled=summary is None,
                           on_click=lambda e: self.shift_day(summary["day"], 1)),
             ft.OutlinedButton("Показать", on_click=lambda e: self.go_day(field.value)),
-            ft.Text(error, color="#C8423B", size=13),
+            ft.Text(error, color=RED, size=13),
         ], spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER)]
         if summary is None:
             return self.column(controls)
 
         controls.append(ft.Text(f"Сводка за {summary['day_label']}: {summary['total']} сообщений",
-                                size=15, color=ui.NAVY))
+                                size=15, color=NAVY))
         if not summary["places"]:
             controls.append(empty_state("В этот день сообщений нет"))
             return self.column(controls)
@@ -141,7 +162,7 @@ class RadarView(ft.Column):
                       for p in summary["places"]]
         bars = []
         for p, row in zip(summary["places"], place_rows):
-            bars.append(ft.Column([row, ft.ProgressBar(value=p["total"] / biggest, color=ui.TEAL, bgcolor=ui.LINE,
+            bars.append(ft.Column([row, ft.ProgressBar(value=p["total"] / biggest, color=TEAL, bgcolor=LINE,
                                                        height=5)], spacing=3))
         controls += [self.heading("Где писали"), card(ft.Column(bars, spacing=10)),
                      self.heading("Важное")]
@@ -162,16 +183,21 @@ class RadarView(ft.Column):
     def tab_important(self) -> ft.Control:
         field = self.field(label="За сколько дней", value=self.important_days, width=160,
                            keyboard_type=ft.KeyboardType.NUMBER, on_submit=self.set_important_days)
-        controls = [ui.hint(f"Сообщения, набравшие не меньше {config.IMPORTANT_SCORE} баллов за выбранное число дней "
-                            f"(до {config.LIST_LIMIT} штук, самые важные сверху). Нажмите на сообщение, чтобы увидеть, "
-                            "почему оценка такая."), ft.Row([field, ft.OutlinedButton("Показать", on_click=lambda e: (
-            setattr(self, "important_days", field.value), self.refresh()))], spacing=8,
-                                  vertical_alignment=ft.CrossAxisAlignment.CENTER)]
-        if not self.important_days.isdigit() or int(self.important_days) < 1:
-            controls.append(ft.Text("Введите число дней больше нуля", color="#C8423B", size=13))
+        controls = [
+            hint(f"Сообщения, набравшие не меньше {config.IMPORTANT_SCORE} баллов за выбранное число дней. "
+                 f"Список показывает до {config.LIST_LIMIT} сообщений, начиная с самых важных."),
+            ft.Row([field, ft.OutlinedButton("Показать", on_click=lambda e: (
+                setattr(self, "important_days", field.value), self.refresh()))],
+                spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ]
+        try:
+            days = int(self.important_days)
+        except ValueError:
+            days = 0
+        if not 1 <= days <= config.MAX_IMPORTANT_DAYS:
+            controls.append(ft.Text(f"Введите число дней от 1 до {config.MAX_IMPORTANT_DAYS}", color=RED, size=13))
             return self.column(controls)
-        days = int(self.important_days)
-        controls += message_list(context.radar.important(days), f"За {days} дн. важного нет", self.open_message)
+        controls += message_list(self.account.radar().important(days), f"За {days} дн. важного нет", self.open_message)
         return self.column(controls)
 
     # ---------- дедлайны ----------
@@ -180,7 +206,7 @@ class RadarView(ft.Column):
         head = f"{d['date']}  ·  {KIND_LABELS.get(d['kind'], d['kind'])}  ·  {LEVEL_LABELS[d['level']]}"
         controls = [
             ft.Container(width=10, height=10, border_radius=5, bgcolor=color, margin=ft.margin.only(top=5)),
-            ft.Column([ft.Text(head, size=13, weight=ft.FontWeight.W_600, color=ui.NAVY),
+            ft.Column([ft.Text(head, size=13, weight=ft.FontWeight.W_600, color=NAVY),
                        muted(short(d["place"], 70)),
                        ft.Text(short(d["text"], config.TEXT_WIDTH + 30), size=13)], spacing=2, expand=True),
         ]
@@ -188,37 +214,41 @@ class RadarView(ft.Column):
             controls.append(ft.IconButton("check_circle_outline", tooltip="Отметить выполненным", icon_color=GREEN,
                                           on_click=lambda e, i=d["id"]: self.mark_done(i)))
         return ft.Container(ft.Row(controls, vertical_alignment=ft.CrossAxisAlignment.START, spacing=12),
-                            padding=12, bgcolor=ui.SURFACE, border_radius=8, border=ft.border.all(1, ui.LINE))
+                            padding=12, bgcolor=SURFACE, border_radius=8, border=ft.border.all(1, LINE))
 
     def mark_done(self, deadline_id: int):
-        closed = context.radar.done(deadline_id)
-        snack(self.app_page, f"Готово ✓ (отмечено дат из этого сообщения: {closed})" if closed
-              else "Нет такого дедлайна", error=not closed)
+        try:
+            closed = self.account.radar().done(deadline_id)
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
+        self.deadline_error = "" if closed else "Дедлайн недоступен или уже закрыт."
         self.refresh()
+        if closed:
+            snack(self.app_page, f"Готово ✓ (отмечено дат из этого сообщения: {closed})")
 
     def toggle(self, name: str, value: bool):
         setattr(self, name, value)
         self.refresh()
 
     def legend(self) -> ft.Control:
-        """
-        Что означают цвета точек у дедлайнов
-        """
         items = [("urgent", f"срочно: меньше {config.URGENT_DAYS} дн."), ("soon", f"скоро: меньше {config.SOON_DAYS} дн."),
                  ("later", "позже"), ("past", "уже прошёл")]
         return ft.Row([ft.Row([ft.Container(width=10, height=10, border_radius=5, bgcolor=LEVEL_COLORS[key]),
                                muted(text, 12)], spacing=6) for key, text in items], spacing=16, wrap=True)
 
     def tab_deadlines(self) -> ft.Control:
-        rows = context.radar.deadlines(self.deadlines_all, self.deadlines_past)
-        controls = [ui.hint("Даты и сроки, найденные в сообщениях. Кнопка с галочкой отмечает дедлайн выполненным, "
-                            "и он пропадает из списка. «Из всех сообщений» добавляет даты и из неважных сообщений."),
+        rows = self.account.radar().deadlines(self.deadlines_all, self.deadlines_past)
+        controls = [hint("Даты и сроки из сообщений. Галочка отмечает дедлайн выполненным. Переключатель "
+                         "«Из всех сообщений» показывает также даты из сообщений с низкой оценкой."),
                     self.legend(), ft.Row([
             ft.Switch(label="Из всех сообщений", value=self.deadlines_all,
                       on_change=lambda e: self.toggle("deadlines_all", e.control.value)),
             ft.Switch(label="Показывать прошедшие", value=self.deadlines_past,
                       on_change=lambda e: self.toggle("deadlines_past", e.control.value)),
         ], spacing=20, wrap=True)]
+        if self.deadline_error:
+            controls.append(ft.Text(self.deadline_error, color=RED, size=13))
         if not rows:
             controls.append(empty_state("Дедлайнов нет. Прошедшие скрыты — включите «Показывать прошедшие»."
                                         if not self.deadlines_past else "Дедлайнов нет"))
@@ -227,11 +257,10 @@ class RadarView(ft.Column):
 
     # ---------- без ответа ----------
     def tab_unanswered(self) -> ft.Control:
-        hint = ui.hint("Вопросы, адресованные вам (по упоминанию, имени или ответу на ваше сообщение), после которых "
-                       "вы ничего не писали в той же теме или чате. Это эвристика: любое ваше сообщение в этой теме "
-                       "считается ответом.")
-        return self.column([hint, *message_list(
-            context.radar.unanswered(),
+        description = hint("Вопросы, адресованные вам по упоминанию, имени или ответу на ваше сообщение. "
+                           "Любое ваше более позднее сообщение в том же чате и теме считается ответом.")
+        return self.column([description, *message_list(
+            self.account.radar().unanswered(),
             "Все вопросы отвечены. Если вы ждали здесь вопрос, проверьте MY_USER_ID и MY_NAMES в config.py.",
             self.open_message)])
 
@@ -248,29 +277,25 @@ class RadarView(ft.Column):
         buttons = [ft.FilledButton("Найти", icon="search", on_click=lambda e: self.run_search(field.value))]
         if query:
             buttons.append(ft.TextButton("Очистить", on_click=lambda e: self.run_search("")))
-        controls = [ui.hint("Ищет слово или часть слова в тексте всех сообщений, регистр не важен. Введите запрос "
-                            f"и нажмите Enter или «Найти». Показываются самые свежие совпадения (до {config.LIST_LIMIT}). "
-                            "Клик по результату покажет сообщение целиком."),
+        controls = [hint("Поиск по тексту сообщений вашего архива без учёта регистра. "
+                         f"Показываются самые свежие совпадения, до {config.LIST_LIMIT}."),
                     ft.Row([field, *buttons], spacing=8, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)]
         if not query:
             examples = ft.Row([ft.OutlinedButton(word, on_click=lambda e, w=word: self.run_search(w))
                                for word in self.SEARCH_EXAMPLES], spacing=8, wrap=True)
             controls.append(card(ft.Column([
-                self.heading("С чего начать"),
-                muted("Нажмите на пример или введите свой запрос:", 13), examples,
-                muted("•  часть слова тоже подойдёт: «дедлайн» найдёт и «дедлайны»", 13),
-                muted("•  даты ищите так, как они написаны в чате: «15.12»", 13),
-                muted("•  можно искать по имени автора, если оно встречается в тексте сообщения", 13),
+                self.heading("Примеры запросов"), examples,
+                muted("Даты ищите так, как они написаны в чате. Имя автора найдётся, если оно упомянуто в тексте.", 13),
             ], spacing=8)))
             return self.column(controls)
-        results = context.radar.search(query)
+        results = self.account.radar().search(query)
         if results:
             note = f"Найдено: {len(results)}"
             if len(results) >= config.LIST_LIMIT:
-                note += f". Показаны последние {config.LIST_LIMIT}, уточните запрос, чтобы увидеть остальные"
+                note += f". Показаны последние {config.LIST_LIMIT} совпадений"
             controls.append(muted(note, 13))
-        controls += message_list(results, f"По запросу «{query}» ничего не найдено. Попробуйте более короткое слово "
-                                          "или часть слова.", self.open_message)
+        controls += message_list(results, f"По запросу «{query}» ничего не найдено. Попробуйте часть слова.",
+                                 self.open_message)
         return self.column(controls)
 
     # ---------- участники ----------
@@ -281,11 +306,10 @@ class RadarView(ft.Column):
             ft.DataCell(ft.Text(str(s["total"]))),
             ft.DataCell(ft.Text(str(s["important"]))),
             ft.DataCell(ft.Text("админ" if s["admin"] else "")),
-        ]) for s in context.radar.senders()]
+        ]) for s in self.account.radar().senders()]
         table = ft.DataTable(
             columns=[ft.DataColumn(ft.Text("Имя")), ft.DataColumn(ft.Text("id")),
                      ft.DataColumn(ft.Text("Сообщений"), numeric=True), ft.DataColumn(ft.Text("Важных"), numeric=True),
                      ft.DataColumn(ft.Text("Роль"))], rows=rows)
-        return self.column([ui.hint("Самые активные участники чатов. id из этой таблицы можно вписать в "
-                                    "VIP_SENDERS в config.py, затем нажать «Пересчитать оценки» (круглая стрелка "
-                                    "справа вверху)."), card(table, padding=8)])
+        return self.column([hint("ID участника можно добавить в VIP_SENDERS в config.py. "
+                                 "После этого нажмите «Пересчитать оценки»."), card(table, padding=8)])
