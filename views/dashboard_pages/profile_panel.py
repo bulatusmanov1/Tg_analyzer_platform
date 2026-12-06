@@ -1,7 +1,7 @@
 import flet as ft
 
-import context
-from views.ui import NAVY, card, muted
+from context import Account
+from views.ui import NAVY, card, muted, report_error
 
 
 class ProfilePanel(ft.Container):
@@ -9,9 +9,10 @@ class ProfilePanel(ft.Container):
     Маленькая панель над круглой кнопкой профиля: кто вошёл, переход в профиль, выход
     """
 
-    def __init__(self, page: ft.Page, user: dict, on_close):
+    def __init__(self, page: ft.Page, user: dict, account: Account, on_close):
         super().__init__()
         self.app_page = page
+        self.account = account
         self.on_close_panel = on_close
         self.width = 250
         self.content = card(ft.Column([
@@ -27,5 +28,9 @@ class ProfilePanel(ft.Container):
         self.app_page.go("/dashboard/profile")
 
     def logout(self, e):
-        self.app_page.client_storage.remove("user_id")
+        try:
+            self.account.logout(self.app_page)
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
         self.app_page.go("/login")

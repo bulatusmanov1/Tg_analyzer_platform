@@ -1,5 +1,6 @@
 import flet as ft
 
+from context import Account
 from views.dashboard_pages.profile_panel import ProfilePanel
 from views.dashboard_pages.profile_view import ProfileView
 from views.dashboard_pages.radar_view import RadarView
@@ -23,10 +24,11 @@ class DashboardView(ft.Stack):
     Рабочая область: слева меню, справа содержимое раздела, внизу слева круглая кнопка профиля
     """
 
-    def __init__(self, page: ft.Page, user: dict):
+    def __init__(self, page: ft.Page, user: dict, account: Account):
         super().__init__()
         self.app_page = page
         self.user = user
+        self.account = account
         self.expand = True
         self.menu_width = 220
         self.active_route = page.route
@@ -44,7 +46,7 @@ class DashboardView(ft.Stack):
         main_row = ft.Row([menu, ft.Container(content=self.content_area, expand=True, bgcolor=PAPER)],
                           expand=True, spacing=0)
 
-        self.profile_panel = ProfilePanel(page, user, on_close=self.close_panel)
+        self.profile_panel = ProfilePanel(page, user, account, on_close=self.close_panel)
         self.profile_panel_container = ft.Container(content=self.profile_panel, left=12, bottom=72, visible=False)
         self.profile_button = ft.Container(
             content=ft.CircleAvatar(content=ft.Text(self.initials(), size=14, weight=ft.FontWeight.BOLD,
@@ -86,7 +88,7 @@ class DashboardView(ft.Stack):
     def route_to_view(self, route: str):
         for _, _, menu_route, factory in MENU:
             if route == menu_route:
-                return factory(self.app_page)
+                return factory(self.app_page, self.account)
         if route in OTHER_ROUTES:
-            return OTHER_ROUTES[route](self.app_page)
-        return RadarView(self.app_page)
+            return OTHER_ROUTES[route](self.app_page, self.account)
+        return RadarView(self.app_page, self.account)

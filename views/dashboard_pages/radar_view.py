@@ -3,9 +3,9 @@ from datetime import datetime, timedelta
 import flet as ft
 
 import config
-import context
-from views.ui import (AMBER, GREEN, KIND_LABELS, LEVEL_COLORS, LEVEL_LABELS, LINE, MUTED, NAVY, TEAL, card,
-                      empty_state, message_list, muted, short, snack, title)
+from context import Account, SessionExpired
+from views.ui import (GREEN, KIND_LABELS, LEVEL_COLORS, LEVEL_LABELS, LINE, NAVY, RED, TEAL, card, empty_state,
+                      error_state, error_text, message_list, muted, report_error, short, snack, title)
 
 
 class RadarView(ft.Column):
@@ -15,13 +15,15 @@ class RadarView(ft.Column):
     """
     TABS = ["Сводка дня", "Важное", "Дедлайны", "Без ответа", "Поиск", "Участники"]
 
-    def __init__(self, page: ft.Page):
+    def __init__(self, page: ft.Page, account: Account):
         super().__init__(expand=True, spacing=12)
         self.app_page = page
+        self.account = account
         self.day_query = None
         self.important_days = str(config.IMPORTANT_DEFAULT_DAYS)
         self.deadlines_all = False
         self.deadlines_past = True
+        self.deadline_error = ""
         self.search_query = ""
 
         self.body = ft.Container(expand=True)
@@ -29,7 +31,7 @@ class RadarView(ft.Column):
                             tabs=[ft.Tab(text=name) for name in self.TABS])
         self.rescore_button = ft.IconButton("refresh", tooltip="Пересчитать оценки (после правки config.py)",
                                             on_click=self.rescore)
-        totals = context.radar.totals()
+        totals = self.account.radar().totals()
         if totals is None:
             subtitle = "В базе пока нет сообщений"
         else:
@@ -47,14 +49,26 @@ class RadarView(ft.Column):
 
     # ---------- переключение ----------
     def build_tab(self, index: int) -> ft.Control:
-        return [self.tab_day, self.tab_important, self.tab_deadlines,
-                self.tab_unanswered, self.tab_search, self.tab_senders][index]()
+        try:
+            return [self.tab_day, self.tab_important, self.tab_deadlines,
+                    self.tab_unanswered, self.tab_search, self.tab_senders][index]()
+        except SessionExpired:
+            raise
+        except Exception as error:
+            return self.column([error_state(error_text(error), lambda e: self.refresh())])
 
     def on_tab(self, e):
+        self.deadline_error = ""
         self.refresh()
 
     def refresh(self):
-        self.body.content = self.build_tab(self.tabs.selected_index)
+        if self.body not in self.controls:
+            return
+        try:
+            self.body.content = self.build_tab(self.tabs.selected_index)
+        except SessionExpired as error:
+            report_error(self.app_page, error)
+            return
         self.body.update()
 
     def column(self, controls: list) -> ft.Column:
@@ -65,9 +79,13 @@ class RadarView(ft.Column):
 
     # ---------- подробности и пересчёт ----------
     def open_message(self, ref: int):
-        msg = context.radar.message(ref)
+        try:
+            msg = self.account.radar().message(ref)
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
         if msg is None:
-            snack(self.app_page, "Сообщение не найдено", error=True)
+            snack(self.app_page, "Сообщение недоступно или больше не существует.", error=True)
             return
         reasons = msg["reasons"] or ["ни один фильтр не сработал"]
         controls = [muted(f"{msg['place']}  ·  {msg['sender']}  ·  {msg['date']}"),
@@ -87,8 +105,12 @@ class RadarView(ft.Column):
         self.app_page.open(dialog)
 
     def rescore(self, e):
-        log = context.radar.rescore()
-        snack(self.app_page, log or "Готово")
+        try:
+            log = self.account.radar().rescore()
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
+        snack(self.app_page, log)
         self.refresh()
 
     # ---------- сводка дня ----------
@@ -104,7 +126,7 @@ class RadarView(ft.Column):
     def tab_day(self) -> ft.Control:
         error = ""
         try:
-            summary = context.radar.day_summary(self.day_query)
+            summary = self.account.radar().day_summary(self.day_query)
         except ValueError:
             summary, error = None, "Не понял дату. Примеры: 22.10, 22.10.2026"
         field = ft.TextField(label="Дата", value=self.day_query or (summary["day_label"] if summary else ""),
@@ -160,7 +182,7 @@ class RadarView(ft.Column):
             controls.append(ft.Text("Введите число дней больше нуля", color="#C8423B", size=13))
             return self.column(controls)
         days = int(self.important_days)
-        controls += message_list(context.radar.important(days), f"За {days} дн. важного нет", self.open_message)
+        controls += message_list(self.account.radar().important(days), f"За {days} дн. важного нет", self.open_message)
         return self.column(controls)
 
     # ---------- дедлайны ----------
@@ -180,23 +202,30 @@ class RadarView(ft.Column):
                             padding=12, bgcolor="white", border_radius=8, border=ft.border.all(1, LINE))
 
     def mark_done(self, deadline_id: int):
-        closed = context.radar.done(deadline_id)
-        snack(self.app_page, f"Готово ✓ (отмечено дат из этого сообщения: {closed})" if closed
-              else "Нет такого дедлайна", error=not closed)
+        try:
+            closed = self.account.radar().done(deadline_id)
+        except Exception as error:
+            report_error(self.app_page, error)
+            return
+        self.deadline_error = "" if closed else "Дедлайн недоступен или уже закрыт."
         self.refresh()
+        if closed:
+            snack(self.app_page, f"Готово ✓ (отмечено дат из этого сообщения: {closed})")
 
     def toggle(self, name: str, value: bool):
         setattr(self, name, value)
         self.refresh()
 
     def tab_deadlines(self) -> ft.Control:
-        rows = context.radar.deadlines(self.deadlines_all, self.deadlines_past)
+        rows = self.account.radar().deadlines(self.deadlines_all, self.deadlines_past)
         controls = [ft.Row([
             ft.Switch(label="Из всех сообщений", value=self.deadlines_all,
                       on_change=lambda e: self.toggle("deadlines_all", e.control.value)),
             ft.Switch(label="Показывать прошедшие", value=self.deadlines_past,
                       on_change=lambda e: self.toggle("deadlines_past", e.control.value)),
         ], spacing=20, wrap=True)]
+        if self.deadline_error:
+            controls.append(ft.Text(self.deadline_error, color=RED, size=13))
         if not rows:
             controls.append(empty_state("Дедлайнов нет. Прошедшие скрыты — включите «Показывать прошедшие»."
                                         if not self.deadlines_past else "Дедлайнов нет"))
@@ -205,7 +234,7 @@ class RadarView(ft.Column):
 
     # ---------- без ответа ----------
     def tab_unanswered(self) -> ft.Control:
-        return self.column(message_list(context.radar.unanswered(), "Все вопросы отвечены", self.open_message))
+        return self.column(message_list(self.account.radar().unanswered(), "Все вопросы отвечены", self.open_message))
 
     # ---------- поиск ----------
     def run_search(self, value: str):
@@ -218,7 +247,7 @@ class RadarView(ft.Column):
         controls = [ft.Row([field, ft.OutlinedButton("Найти", on_click=lambda e: self.run_search(field.value))],
                            spacing=8)]
         if self.search_query.strip():
-            controls += message_list(context.radar.search(self.search_query.strip()), "Ничего не найдено",
+            controls += message_list(self.account.radar().search(self.search_query.strip()), "Ничего не найдено",
                                      self.open_message)
         return self.column(controls)
 
@@ -230,7 +259,7 @@ class RadarView(ft.Column):
             ft.DataCell(ft.Text(str(s["total"]))),
             ft.DataCell(ft.Text(str(s["important"]))),
             ft.DataCell(ft.Text("админ" if s["admin"] else "")),
-        ]) for s in context.radar.senders()]
+        ]) for s in self.account.radar().senders()]
         table = ft.DataTable(
             columns=[ft.DataColumn(ft.Text("Имя")), ft.DataColumn(ft.Text("id")),
                      ft.DataColumn(ft.Text("Сообщений"), numeric=True), ft.DataColumn(ft.Text("Важных"), numeric=True),

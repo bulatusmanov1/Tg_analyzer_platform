@@ -1,7 +1,6 @@
 import base64
 import contextlib
 import io
-import re
 from datetime import datetime, timedelta
 
 from matplotlib.figure import Figure
@@ -17,14 +16,13 @@ class RadarService:
     Соединение с базой открывается на каждую операцию — обработчики Flet идут в разных потоках.
     """
 
-    def __init__(self):
-        with self.radar() as radar:
-            if not radar.db.tables_exist():
-                radar.db.init_all()
+    def __init__(self, owner_id: int, db_path: str):
+        self.owner_id = owner_id
+        self.db_path = db_path
 
     @contextlib.contextmanager
     def radar(self):
-        radar = TG_Radar()
+        radar = TG_Radar(self.owner_id, self.db_path)
         try:
             yield radar
         finally:
@@ -46,21 +44,13 @@ class RadarService:
             return None
         return {"messages": count, "chats": chats, "first": first[:10], "last": last[:10]}
 
-    def import_file(self, path: str) -> tuple[bool, str]:
-        """
-        Импорт result.json. Возвращает (успех, лог). Разбор ошибок уже есть в TG_Radar.cmd_import — берём его вывод
-        """
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), self.radar() as radar:
-            radar.cmd_import([path])
-        log = buffer.getvalue().strip()
-        return "Оценено новых сообщений" in log, log
+    def import_file(self, path: str) -> str:
+        with self.radar() as radar:
+            return radar.import_file(path)
 
     def rescore(self) -> str:
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), self.radar() as radar:
-            radar.cmd_rescore([])
-        return buffer.getvalue().strip()
+        with self.radar() as radar:
+            return radar.rescore()
 
     # ---------- сводка и списки ----------
     def day_summary(self, day: str = None) -> dict | None:

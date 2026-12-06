@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 
 import config
@@ -6,19 +7,28 @@ import config
 PLACE_SQL = "COALESCE(topic, chat_name)"
 DAY_SQL = "substr(date, 1, 10)"
 IMPORTANT_SQL = "SUM(score >= ? AND is_mine = 0)"
+CLI_OWNER = 0
 
 
 class Telegram_DB:
-    def __init__(self, db_path):
+    def __init__(self, db_path, owner_id: int = CLI_OWNER):
         """
         Инициализация соединения с SQLite 
         """
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.create_function("py_lower", 1, lambda s: s.lower() if s else s)
         self.cursor = self.conn.cursor()
+        self.owner_id = owner_id
 
-    def init_db_messages(self):
+    @contextmanager
+    def transaction(self):
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            yield
+
+    def _create_tables(self):
         """
         Создание таблицы messages
         topic — тема форума (NULL, если в чате нет тем)
@@ -26,11 +36,10 @@ class Telegram_DB:
         score = NULL — сообщение ещё не оценено; reasons — сработавшие фильтры через "; "
         is_question — вопрос ко мне, answered — я писал в эту тему/чат после вопроса
         """
-        self.cursor.execute('DROP TABLE IF EXISTS messages;')
-
         self.cursor.execute('''
             CREATE TABLE messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id >= 0),
                 chat_id INTEGER,
                 chat_name TEXT,
                 chat_type TEXT,
@@ -49,21 +58,13 @@ class Telegram_DB:
                 reasons TEXT,
                 is_question INTEGER DEFAULT 0,
                 answered INTEGER DEFAULT 0,
-                UNIQUE (chat_id, message_id)
+                UNIQUE (owner_id, chat_id, message_id)
             );
         ''')
-        self.conn.commit()
-
-    def init_db_deadlines(self):
-        """
-        Создание таблицы deadlines
-        """
-        self.cursor.execute('DROP TABLE IF EXISTS deadlines;')
-
         self.cursor.execute('''
             CREATE TABLE deadlines (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                message_ref INTEGER REFERENCES messages(id),
+                message_ref INTEGER REFERENCES messages(id) ON DELETE CASCADE,
                 date TEXT,
                 kind TEXT,
                 raw TEXT,
@@ -71,27 +72,42 @@ class Telegram_DB:
                 UNIQUE (message_ref, date)
             );
         ''')
-        self.conn.commit()
+        self.cursor.execute("CREATE INDEX messages_owner_date ON messages (owner_id, date);")
 
-    def init_all(self):
+    def initialize(self):
         """
-        Создание всех таблиц с нуля (старые данные удаляются)
+        Создаёт таблицы или переносит старые данные в архив терминальной версии.
         """
-        self.init_db_messages()
-        self.init_db_deadlines()
+        with self.transaction():
+            tables = {row[0] for row in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('messages', 'deadlines');"
+            )}
+            if not tables:
+                self._create_tables()
+                return
+            if tables != {"messages", "deadlines"}:
+                raise sqlite3.DatabaseError("Incomplete radar schema")
+            columns = [row["name"] for row in self.conn.execute("PRAGMA table_info(messages);")]
+            if "owner_id" in columns:
+                return
 
-    def tables_exist(self) -> bool:
-        """
-        Проверка, что таблицы уже созданы
-        """
-        self.cursor.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('messages', 'deadlines');")
-        return self.cursor.fetchone()[0] == 2
-
-    def commit(self):
-        """
-        Сохранение изменений.
-        """
-        self.conn.commit()
+            self.cursor.execute("ALTER TABLE deadlines RENAME TO legacy_deadlines;")
+            self.cursor.execute("ALTER TABLE messages RENAME TO legacy_messages;")
+            self._create_tables()
+            message_columns = """
+                id, chat_id, chat_name, chat_type, topic, message_id, sender, sender_id, date,
+                text, reply_to, media, is_mine, is_admin, is_pinned, score, reasons, is_question, answered
+            """
+            self.cursor.execute(f'''
+                INSERT INTO messages (owner_id, {message_columns})
+                SELECT ?, {message_columns} FROM legacy_messages;
+            ''', (CLI_OWNER,))
+            self.cursor.execute('''
+                INSERT INTO deadlines (id, message_ref, date, kind, raw, is_done)
+                SELECT id, message_ref, date, kind, raw, is_done FROM legacy_deadlines;
+            ''')
+            self.cursor.execute("DROP TABLE legacy_deadlines;")
+            self.cursor.execute("DROP TABLE legacy_messages;")
 
     def insert_messages(self, messages: list[dict]) -> int:
         """
@@ -101,29 +117,29 @@ class Telegram_DB:
         """
         before = self.conn.total_changes
         self.cursor.executemany('''
-            INSERT OR IGNORE INTO messages (chat_id, chat_name, chat_type, topic, message_id, sender, sender_id,
+            INSERT INTO messages (owner_id, chat_id, chat_name, chat_type, topic, message_id, sender, sender_id,
                                             date, text, reply_to, media, is_mine, is_admin, is_pinned)
-            VALUES (:chat_id, :chat_name, :chat_type, :topic, :message_id, :sender, :sender_id,
-                    :date, :text, :reply_to, :media, :is_mine, :is_admin, :is_pinned);
-        ''', messages)
-        self.conn.commit()
+            VALUES (:owner_id, :chat_id, :chat_name, :chat_type, :topic, :message_id, :sender, :sender_id,
+                    :date, :text, :reply_to, :media, :is_mine, :is_admin, :is_pinned)
+            ON CONFLICT (owner_id, chat_id, message_id) DO NOTHING;
+        ''', ({**message, "owner_id": self.owner_id} for message in messages))
         return self.conn.total_changes - before
 
     def mark_admins(self, chat_id: int, admin_ids: set):
         """
         Пометить сообщения админов
         """
-        for admin_id in admin_ids:
-            self.cursor.execute('UPDATE messages SET is_admin = 1 WHERE chat_id = ? AND sender_id = ?;', (chat_id, admin_id))
-        self.conn.commit()
+        self.cursor.executemany('''
+            UPDATE messages SET is_admin = 1 WHERE owner_id = ? AND chat_id = ? AND sender_id = ?;
+        ''', ((self.owner_id, chat_id, admin_id) for admin_id in admin_ids))
 
     def get_messages_for_scoring(self, only_new: bool = True) -> list[dict]:
         """
         Сообщения для оценки: только новые (score IS NULL) или все (для rescore)
         Дата переводится из строки в datetime
         """
-        condition = "WHERE score IS NULL" if only_new else ""
-        self.cursor.execute(f'SELECT * FROM messages {condition} ORDER BY date;')
+        condition = "AND score IS NULL" if only_new else ""
+        self.cursor.execute(f'SELECT * FROM messages WHERE owner_id = ? {condition} ORDER BY date;', (self.owner_id,))
         messages = [dict(row) for row in self.cursor.fetchall()]
         for msg in messages:
             msg["date"] = datetime.strptime(msg["date"], config.DATETIME_FORMAT)
@@ -133,7 +149,7 @@ class Telegram_DB:
         """
         Множество (chat_id, message_id) моих сообщений — для фильтра "ответ мне"
         """
-        self.cursor.execute('SELECT chat_id, message_id FROM messages WHERE is_mine = 1;')
+        self.cursor.execute('SELECT chat_id, message_id FROM messages WHERE owner_id = ? AND is_mine = 1;', (self.owner_id,))
         return {(row[0], row[1]) for row in self.cursor.fetchall()}
 
     def save_score(self, message_ref: int, score: int, reasons: list, is_question: bool):
@@ -141,8 +157,8 @@ class Telegram_DB:
         Сохранение оценки сообщения
         """
         self.cursor.execute(
-            'UPDATE messages SET score = ?, reasons = ?, is_question = ? WHERE id = ?;',
-            (score, "; ".join(reasons), int(is_question), message_ref)
+            'UPDATE messages SET score = ?, reasons = ?, is_question = ? WHERE owner_id = ? AND id = ?;',
+            (score, "; ".join(reasons), int(is_question), self.owner_id, message_ref)
         )
 
     def insert_deadlines(self, message_ref: int, deadlines: list[dict]):
@@ -151,9 +167,11 @@ class Telegram_DB:
         """
         for item in deadlines:
             self.cursor.execute('''
-                INSERT OR IGNORE INTO deadlines (message_ref, date, kind, raw)
-                VALUES (?, ?, ?, ?);
-            ''', (message_ref, item["date"].strftime(config.DEADLINE_FORMAT), item["kind"], item["raw"]))
+                INSERT INTO deadlines (message_ref, date, kind, raw)
+                SELECT id, ?, ?, ? FROM messages WHERE owner_id = ? AND id = ?
+                ON CONFLICT (message_ref, date) DO NOTHING;
+            ''', (item["date"].strftime(config.DEADLINE_FORMAT), item["kind"], item["raw"],
+                  self.owner_id, message_ref))
 
     def update_answered(self):
         """
@@ -165,26 +183,28 @@ class Telegram_DB:
             SET answered = EXISTS (
                 SELECT 1 FROM messages AS mine
                 WHERE mine.is_mine = 1
+                  AND mine.owner_id = messages.owner_id
                   AND mine.chat_id = messages.chat_id
                   AND mine.topic IS messages.topic
                   AND mine.date > messages.date
             )
-            WHERE is_question = 1;
-        ''')
-        self.conn.commit()
+            WHERE owner_id = ? AND is_question = 1;
+        ''', (self.owner_id,))
 
     def get_last_date(self):
         """
         Дата последнего сообщения в базе ("ГГГГ-ММ-ДД") или None
         """
-        self.cursor.execute('SELECT substr(MAX(date), 1, 10) FROM messages;')
+        self.cursor.execute('SELECT substr(MAX(date), 1, 10) FROM messages WHERE owner_id = ?;', (self.owner_id,))
         return self.cursor.fetchone()[0]
 
     def get_totals(self):
         """
         Общие цифры: (сообщений, чатов, первая дата, последняя дата)
         """
-        self.cursor.execute('SELECT COUNT(*), COUNT(DISTINCT chat_id), MIN(date), MAX(date) FROM messages;')
+        self.cursor.execute('''
+            SELECT COUNT(*), COUNT(DISTINCT chat_id), MIN(date), MAX(date) FROM messages WHERE owner_id = ?;
+        ''', (self.owner_id,))
         return self.cursor.fetchone()
 
     def get_day_overview(self, day: str, min_score: int):
@@ -194,10 +214,10 @@ class Telegram_DB:
         self.cursor.execute(f'''
             SELECT {PLACE_SQL} AS place, COUNT(*) AS total, {IMPORTANT_SQL}
             FROM messages
-            WHERE {DAY_SQL} = ?
+            WHERE owner_id = ? AND {DAY_SQL} = ?
             GROUP BY place
             ORDER BY total DESC;
-        ''', (min_score, day))
+        ''', (min_score, self.owner_id, day))
         return self.cursor.fetchall()
 
     def get_important(self, min_score: int, date_from: str, date_to: str, limit: int = config.LIST_LIMIT):
@@ -207,10 +227,10 @@ class Telegram_DB:
         self.cursor.execute(f'''
             SELECT id, date, {PLACE_SQL}, sender, text, score, reasons
             FROM messages
-            WHERE is_mine = 0 AND score >= ? AND {DAY_SQL} BETWEEN ? AND ?
+            WHERE owner_id = ? AND is_mine = 0 AND score >= ? AND {DAY_SQL} BETWEEN ? AND ?
             ORDER BY score DESC, date DESC
             LIMIT ?;
-        ''', (min_score, date_from, date_to, limit))
+        ''', (self.owner_id, min_score, date_from, date_to, limit))
         return self.cursor.fetchall()
 
     def get_message(self, message_ref: int):
@@ -219,15 +239,19 @@ class Telegram_DB:
         """
         self.cursor.execute('''
             SELECT id, date, chat_name, topic, sender, text, score, reasons
-            FROM messages WHERE id = ?;
-        ''', (message_ref,))
+            FROM messages WHERE owner_id = ? AND id = ?;
+        ''', (self.owner_id, message_ref))
         return self.cursor.fetchone()
 
     def get_message_deadlines(self, message_ref: int):
         """
         Даты, найденные в одном сообщении
         """
-        self.cursor.execute('SELECT date, kind, raw FROM deadlines WHERE message_ref = ? ORDER BY date;', (message_ref,))
+        self.cursor.execute('''
+            SELECT d.date, d.kind, d.raw FROM deadlines d
+            JOIN messages m ON m.id = d.message_ref
+            WHERE m.owner_id = ? AND m.id = ? ORDER BY d.date;
+        ''', (self.owner_id, message_ref))
         return self.cursor.fetchall()
 
     def get_deadlines(self, date_from: str = None, created_on: str = None, min_score: int = None):
@@ -237,7 +261,7 @@ class Telegram_DB:
         created_on — только из сообщений этого дня ("ГГГГ-ММ-ДД"), для сводки day
         min_score — только из сообщений, набравших столько баллов (отсекает даты из болтовни)
         """
-        conditions, params = ["d.is_done = 0"], []
+        conditions, params = ["m.owner_id = ?", "d.is_done = 0"], [self.owner_id]
         if min_score is not None:
             conditions.append("m.score >= ?")
             params.append(min_score)
@@ -264,8 +288,12 @@ class Telegram_DB:
         """
         self.cursor.execute('''
             UPDATE deadlines SET is_done = 1
-            WHERE message_ref = (SELECT message_ref FROM deadlines WHERE id = ?);
-        ''', (deadline_id,))
+            WHERE is_done = 0 AND message_ref = (
+                SELECT d.message_ref FROM deadlines d
+                JOIN messages m ON m.id = d.message_ref
+                WHERE m.owner_id = ? AND d.id = ?
+            );
+        ''', (self.owner_id, deadline_id))
         self.conn.commit()
         return self.cursor.rowcount
 
@@ -274,11 +302,11 @@ class Telegram_DB:
         Вопросы ко мне без ответа (за один день или за всё время)
         """
         day_condition = f"AND {DAY_SQL} = ?" if day else ""
-        params = (day, limit) if day else (limit,)
+        params = (self.owner_id, day, limit) if day else (self.owner_id, limit)
         self.cursor.execute(f'''
             SELECT id, date, {PLACE_SQL}, sender, text, score
             FROM messages
-            WHERE is_question = 1 AND answered = 0 {day_condition}
+            WHERE owner_id = ? AND is_question = 1 AND answered = 0 {day_condition}
             ORDER BY date DESC
             LIMIT ?;
         ''', params)
@@ -291,10 +319,10 @@ class Telegram_DB:
         self.cursor.execute(f'''
             SELECT id, date, {PLACE_SQL}, sender, text, score
             FROM messages
-            WHERE py_lower(text) LIKE ?
+            WHERE owner_id = ? AND py_lower(text) LIKE ?
             ORDER BY date DESC
             LIMIT ?;
-        ''', (f"%{text.lower()}%", limit))
+        ''', (self.owner_id, f"%{text.lower()}%", limit))
         return self.cursor.fetchall()
 
     def get_senders(self, min_score: int, limit: int = config.LIST_LIMIT):
@@ -304,11 +332,11 @@ class Telegram_DB:
         self.cursor.execute('''
             SELECT sender, sender_id, COUNT(*) AS total, SUM(score >= ?), MAX(is_admin)
             FROM messages
-            WHERE is_mine = 0
+            WHERE owner_id = ? AND is_mine = 0
             GROUP BY sender_id
             ORDER BY total DESC
             LIMIT ?;
-        ''', (min_score, limit))
+        ''', (min_score, self.owner_id, limit))
         return self.cursor.fetchall()
 
     def get_activity_by_day(self, min_score: int, last_day: str, days: int):
@@ -318,10 +346,10 @@ class Telegram_DB:
         self.cursor.execute(f'''
             SELECT {DAY_SQL} AS day, COUNT(*), {IMPORTANT_SQL}
             FROM messages
-            WHERE day > date(?, ?)
+            WHERE owner_id = ? AND day > date(?, ?)
             GROUP BY day
             ORDER BY day;
-        ''', (min_score, last_day, f"-{days} days"))
+        ''', (min_score, self.owner_id, last_day, f"-{days} days"))
         return self.cursor.fetchall()
 
     def get_top_places(self, min_score: int, limit: int = config.TOP_LIMIT):
@@ -331,10 +359,11 @@ class Telegram_DB:
         self.cursor.execute(f'''
             SELECT {PLACE_SQL} AS place, COUNT(*) AS total, {IMPORTANT_SQL}
             FROM messages
+            WHERE owner_id = ?
             GROUP BY place
             ORDER BY total DESC
             LIMIT ?;
-        ''', (min_score, limit))
+        ''', (min_score, self.owner_id, limit))
         return self.cursor.fetchall()
 
     def get_activity_by_hour(self):
@@ -344,9 +373,10 @@ class Telegram_DB:
         self.cursor.execute('''
             SELECT CAST(substr(date, 12, 2) AS INTEGER) AS hour, COUNT(*)
             FROM messages
+            WHERE owner_id = ?
             GROUP BY hour
             ORDER BY hour;
-        ''')
+        ''', (self.owner_id,))
         return self.cursor.fetchall()
 
     def close(self):

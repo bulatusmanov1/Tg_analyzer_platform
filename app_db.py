@@ -1,13 +1,16 @@
 import hashlib
 import hmac
 import os
+import secrets
 import sqlite3
+import time
 from datetime import datetime
 
 import config
 
 PBKDF2_ROUNDS = 200_000
 MIN_PASSWORD_LENGTH = 6
+SESSION_SECONDS = 30 * 24 * 60 * 60
 
 
 class Users:
@@ -16,8 +19,12 @@ class Users:
     поэтому класс Telegram_DB и таблицы messages/deadlines не затрагиваются
     """
 
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: str = None, *, initialize: bool = True):
         self.db_path = db_path or config.DB_PATH
+        if initialize:
+            self.initialize()
+
+    def initialize(self):
         with self.connect() as conn:
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS users (
@@ -31,6 +38,13 @@ class Users:
                     api_hash TEXT
                 );
             ''')
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL
+                );
+            ''')
 
     def connect(self):
         """
@@ -38,6 +52,7 @@ class Users:
         """
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         return closing_connection(conn)
 
     @staticmethod
@@ -72,29 +87,59 @@ class Users:
             return None, "Неверный логин или пароль"
         return dict(row), ""
 
-    def get(self, user_id) -> dict | None:
+    @staticmethod
+    def session_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_session(self, user: dict) -> str | None:
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE id = ?;", (user_id,)).fetchone()
+            conn.execute("DELETE FROM sessions WHERE expires_at <= ?;", (now,))
+            result = conn.execute('''
+                INSERT INTO sessions (token_hash, user_id, expires_at)
+                SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ?;
+            ''', (self.session_hash(token), now + SESSION_SECONDS, user["id"], user["password_hash"]))
+        return token if result.rowcount == 1 else None
+
+    def get_session(self, token: str) -> dict | None:
+        if not isinstance(token, str) or len(token) != 43 or not token.isascii():
+            return None
+        with self.connect() as conn:
+            row = conn.execute('''
+                SELECT u.id, u.login, u.display_name, u.created_at, u.api_id, u.api_hash
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.expires_at > ?;
+            ''', (self.session_hash(token), int(time.time()))).fetchone()
         return dict(row) if row else None
+
+    def revoke_session(self, token: str):
+        with self.connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?;", (self.session_hash(token),))
 
     def save_api(self, user_id: int, api_id: str, api_hash: str):
         with self.connect() as conn:
             conn.execute("UPDATE users SET api_id = ?, api_hash = ? WHERE id = ?;",
                          (api_id.strip() or None, api_hash.strip() or None, user_id))
 
-    def change_password(self, user_id: int, old: str, new: str) -> str:
+    def change_password(self, user: dict, token: str, old: str, new: str) -> str:
         """
         Возвращает "" при успехе или текст ошибки
         """
-        user = self.get(user_id)
-        if user is None or self.authenticate(user["login"], old)[0] is None:
+        verified, _ = self.authenticate(user["login"], old)
+        if verified is None:
             return "Текущий пароль указан неверно"
         if len(new) < MIN_PASSWORD_LENGTH:
             return f"Новый пароль должен быть не короче {MIN_PASSWORD_LENGTH} символов"
         salt = os.urandom(16)
         with self.connect() as conn:
-            conn.execute("UPDATE users SET password_hash = ?, salt = ? WHERE id = ?;",
-                         (self.hash_password(new, salt), salt.hex(), user_id))
+            result = conn.execute('''
+                UPDATE users SET password_hash = ?, salt = ? WHERE id = ? AND password_hash = ?;
+            ''', (self.hash_password(new, salt), salt.hex(), user["id"], verified["password_hash"]))
+            if result.rowcount != 1:
+                return "Пароль уже изменился. Повторите операцию с текущим паролем."
+            conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?;",
+                         (user["id"], self.session_hash(token)))
         return ""
 
 

@@ -91,6 +91,7 @@ class Telegram_Export_Parser:
         поэтому каждая цепочка проходится один раз
         """
         path = []
+        seen = set()
         current = message_id
         topic = config.GENERAL_TOPIC
         while current is not None:
@@ -100,6 +101,9 @@ class Telegram_Export_Parser:
             if current in cache:
                 topic = cache[current]
                 break
+            if current in seen:
+                raise ValueError("Cycle in Telegram reply chain")
+            seen.add(current)
             path.append(current)
             current = reply_to.get(current)
         for visited in path:

@@ -1,4 +1,11 @@
+import logging
+import re
+import sqlite3
+
 import flet as ft
+
+from context import SessionExpired
+from main import RadarError
 
 NAVY = "#14213D"
 PAPER = "#EEF1F4"
@@ -37,6 +44,33 @@ def muted(text: str, size: int = 12) -> ft.Text:
 
 def snack(page: ft.Page, text: str, error: bool = False):
     page.open(ft.SnackBar(ft.Text(text), bgcolor=RED if error else NAVY))
+
+
+def error_text(error: Exception) -> str:
+    if isinstance(error, RadarError):
+        return str(error)
+    if isinstance(error, re.error):
+        return "Проверьте регулярные выражения в config.py и повторите действие."
+    logging.getLogger(__name__).error("TG Radar operation failed", exc_info=error)
+    if isinstance(error, sqlite3.Error):
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return "База данных занята. Подождите несколько секунд и повторите действие."
+        return "Нет доступа к базе данных. Проверьте файл базы и повторите действие."
+    return "Не удалось выполнить действие. Повторите попытку."
+
+
+def report_error(page: ft.Page, error: Exception, show=None):
+    if isinstance(error, SessionExpired):
+        page.go("/login")
+    elif show:
+        show(error_text(error))
+    else:
+        snack(page, error_text(error), error=True)
+
+
+def error_state(text: str, retry) -> ft.Control:
+    return card(ft.Column([ft.Text(text, color=RED), ft.OutlinedButton("Повторить", on_click=retry)]))
 
 
 def empty_state(text: str, action_text: str = None, on_action=None) -> ft.Control:

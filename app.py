@@ -1,6 +1,7 @@
 import os
 import secrets
 import sys
+from tempfile import TemporaryDirectory
 
 REQUIRED_FILES = ["config.py", "database.py", "filters.py", "main.py", "tg_import.py", "init_db.py"]
 here = os.path.dirname(os.path.abspath(__file__))
@@ -15,7 +16,7 @@ import flet as ft
 import context
 from views.dashboard_view import DashboardView
 from views.login_view import LoginView
-from views.ui import PAPER, TEAL
+from views.ui import PAPER, TEAL, error_state, error_text
 
 
 def main(page: ft.Page):
@@ -24,34 +25,51 @@ def main(page: ft.Page):
     page.theme = ft.Theme(color_scheme_seed=TEAL)
     page.bgcolor = PAPER
     page.padding = 0
+    notice = ""
 
     def route_change(e):
-        user_id = page.client_storage.get("user_id")
-        user = context.users.get(user_id) if user_id else None
+        nonlocal notice
         route = page.route
-        if user is None:
-            page.client_storage.remove("user_id")
-            if route != "/login":
+        try:
+            context.prepare_database()
+            try:
+                account = context.restore_account(page)
+                user = account.user() if account else None
+            except context.SessionExpired:
+                context.forget_session(page)
+                user = account = None
+                notice = "Сессия истекла или была завершена. Войдите снова."
+
+            if user is None and route != "/login":
                 page.go("/login")
                 return
-        elif route in ("/", "/login", ""):
-            page.go("/dashboard/radar")
-            return
+            if user is not None and route in ("/", "/login", ""):
+                page.go("/dashboard/radar")
+                return
 
-        page.views.clear()
-        view = LoginView(page) if user is None else DashboardView(page, user)
-        page.views.append(ft.View(route, [view], padding=0, bgcolor=PAPER))
+            page.overlay[:] = [item for item in page.overlay if getattr(item, "data", None) == "pending_import"]
+            view = LoginView(page, notice) if user is None else DashboardView(page, user, account)
+            notice = ""
+        except context.SessionExpired:
+            page.go("/login")
+            return
+        except Exception as error:
+            page.overlay[:] = [item for item in page.overlay if getattr(item, "data", None) == "pending_import"]
+            view = ft.Container(error_state(error_text(error), route_change), padding=24)
+        page.views[:] = [ft.View(route, [view], padding=0, bgcolor=PAPER)]
         page.update()
 
     page.on_route_change = route_change
+    page.on_connect = route_change
     page.go(page.route)
 
 
 if __name__ == "__main__":
-    os.makedirs(context.UPLOAD_DIR, exist_ok=True)
     # ключ подписывает ссылки загрузки файлов; без него Flet не даёт загружать (можно задать свой через FLET_SECRET_KEY)
     os.environ.setdefault("FLET_SECRET_KEY", secrets.token_hex(32))
     # python app.py            — в браузере (http://localhost:8550)
     # python app.py --desktop  — в отдельном окне
     view = ft.AppView.FLET_APP if "--desktop" in sys.argv else ft.AppView.WEB_BROWSER
-    ft.app(target=main, view=view, port=8550, upload_dir=context.UPLOAD_DIR)
+    with TemporaryDirectory(prefix="tg-radar-uploads-") as upload_dir:
+        context.UPLOAD_DIR = upload_dir
+        ft.app(target=main, view=view, port=8550, upload_dir=upload_dir)
