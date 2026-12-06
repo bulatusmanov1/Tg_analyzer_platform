@@ -15,15 +15,13 @@ import flet as ft
 import context
 from views.dashboard_view import DashboardView
 from views.login_view import LoginView
-from views.ui import PAPER, TEAL
+from views import ui
 
 
 def main(page: ft.Page):
     page.title = "TG Radar"
-    page.theme_mode = ft.ThemeMode.LIGHT
-    page.theme = ft.Theme(color_scheme_seed=TEAL)
-    page.bgcolor = PAPER
     page.padding = 0
+    ui.apply_theme(page)
 
     def route_change(e):
         user_id = page.client_storage.get("user_id")
@@ -40,10 +38,11 @@ def main(page: ft.Page):
 
         page.views.clear()
         view = LoginView(page) if user is None else DashboardView(page, user)
-        page.views.append(ft.View(route, [view], padding=0, bgcolor=PAPER))
+        page.views.append(ft.View(route, [view], padding=0, bgcolor=ui.PAPER))
         page.update()
 
     page.on_route_change = route_change
+    ui.set_rerender(lambda: route_change(None))  # смена темы перестраивает текущий экран
     page.go(page.route)
 
 

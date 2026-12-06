@@ -1,6 +1,7 @@
 import flet as ft
 
 import context
+from views import ui
 from views.ui import GREEN, RED, card, empty_state, muted, title
 
 
@@ -26,7 +27,7 @@ class VizView(ft.Column):
     def load(self):
         self.spinner.visible = True
         self.update()
-        stats = context.radar.stats()
+        stats = context.radar.stats(dark=ui.is_dark(self.app_page))
         if stats is None:
             self.result.controls = [empty_state("Нет данных для графиков. Сначала загрузите экспорт в профиле.",
                                                 "Открыть профиль", lambda e: self.app_page.go("/dashboard/profile"))]

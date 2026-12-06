@@ -5,7 +5,7 @@ from views.dashboard_pages.profile_view import ProfileView
 from views.dashboard_pages.radar_view import RadarView
 from views.dashboard_pages.stub_views import neural_view, parser_view, reminder_view
 from views.dashboard_pages.viz_view import VizView
-from views.ui import NAVY, PAPER, TEAL
+from views import ui
 
 MENU = [
     ("Радар", "radar", "/dashboard/radar", RadarView),
@@ -34,21 +34,21 @@ class DashboardView(ft.Stack):
         self.content_area = ft.Container(content=self.route_to_view(self.active_route), expand=True,
                                          padding=ft.padding.only(left=28, right=28, top=22, bottom=16))
         menu = ft.Container(
-            width=self.menu_width, bgcolor=NAVY, padding=ft.padding.only(top=18, left=10, right=10, bottom=76),
+            width=self.menu_width, bgcolor=ui.SIDEBAR, padding=ft.padding.only(top=18, left=10, right=10, bottom=76),
             content=ft.Column([
                 ft.Text("TG Radar", size=20, weight=ft.FontWeight.W_700, color="white"),
                 ft.Container(height=10),
                 *[self.menu_button(label, icon, route) for label, icon, route, _ in MENU],
             ], spacing=4),
         )
-        main_row = ft.Row([menu, ft.Container(content=self.content_area, expand=True, bgcolor=PAPER)],
+        main_row = ft.Row([menu, ft.Container(content=self.content_area, expand=True, bgcolor=ui.PAPER)],
                           expand=True, spacing=0)
 
         self.profile_panel = ProfilePanel(page, user, on_close=self.close_panel)
         self.profile_panel_container = ft.Container(content=self.profile_panel, left=12, bottom=72, visible=False)
         self.profile_button = ft.Container(
             content=ft.CircleAvatar(content=ft.Text(self.initials(), size=14, weight=ft.FontWeight.BOLD,
-                                                    color="white"), bgcolor=TEAL, radius=22),
+                                                    color=ui.ON_TEAL), bgcolor=ui.TEAL, radius=22),
             left=12, bottom=12, on_click=self.toggle_panel, tooltip="Профиль", border_radius=24,
         )
         self.dismiss_layer = ft.Container(top=0, left=0, right=0, bottom=0, visible=False,
@@ -67,8 +67,8 @@ class DashboardView(ft.Stack):
                             ft.Text(label, size=14, color="white" if active else SIDEBAR_TEXT,
                                     weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_400)], spacing=12),
             padding=ft.padding.symmetric(horizontal=12, vertical=10), border_radius=6, ink=True,
-            bgcolor="#22345C" if active else None,
-            border=ft.border.only(left=ft.BorderSide(3, TEAL if active else "transparent")),
+            bgcolor=ui.SIDEBAR_ACTIVE if active else None,
+            border=ft.border.only(left=ft.BorderSide(3, ui.TEAL if active else "transparent")),
             on_click=lambda e: self.app_page.go(route),
         )
 

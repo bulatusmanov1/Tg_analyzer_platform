@@ -1,6 +1,7 @@
 import flet as ft
 
-from views.ui import NAVY, TEAL, card, muted, title
+from views import ui
+from views.ui import card, muted, title
 
 
 class StubView(ft.Column):
@@ -11,12 +12,12 @@ class StubView(ft.Column):
     def __init__(self, heading: str, icon: str, summary: str, plans: list[str]):
         super().__init__(spacing=14, expand=True, scroll=ft.ScrollMode.AUTO)
         self.controls = [
-            ft.Row([ft.Icon(icon, color=TEAL, size=28), title(heading)], spacing=10),
-            ft.Text("Раздел в разработке", size=13, color=TEAL, weight=ft.FontWeight.W_600),
+            ft.Row([ft.Icon(icon, color=ui.TEAL, size=28), title(heading)], spacing=10),
+            ft.Text("Раздел в разработке", size=13, color=ui.TEAL, weight=ft.FontWeight.W_600),
             card(ft.Column([
-                ft.Text(summary, size=14, color=NAVY),
+                ft.Text(summary, size=14, color=ui.NAVY),
                 ft.Container(height=4),
-                ft.Text("Что планируется", size=13, weight=ft.FontWeight.W_600, color=NAVY),
+                ft.Text("Что планируется", size=13, weight=ft.FontWeight.W_600, color=ui.NAVY),
                 *[muted(f"•  {item}", 13) for item in plans],
             ], spacing=6), padding=20),
         ]

@@ -5,6 +5,8 @@ import config
 
 
 class Date_Parser:
+    # ключ: первые три буквы слова месяца ("марта" -> "мар"). Май короткий, поэтому его формы "мая" и "май"
+    # тоже умещаются в три буквы и не конфликтуют с "мар"
     MONTHS = {
         "янв": 1, "фев": 2, "мар": 3, "апр": 4, "мая": 5, "май": 5, "июн": 6,
         "июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
@@ -22,12 +24,13 @@ class Date_Parser:
     RE_SLASH = re.compile(r"(?<![\d.,:/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
     RE_MONTH_WORD = re.compile(
         r"\b(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|"
-        r"янв|фев|мар|апр|июн|июл|авг|сент|сен|окт|нояб|ноя|дек)\.?(?:\s+(\d{4}))?",
+        r"янв|фев|мар|апр|мая|май|июн|июл|авг|сент|сен|окт|нояб|ноя|дек)(?![а-яё])\.?(?:\s+(\d{4}))?",
         re.IGNORECASE
     )
     RE_RELATIVE_DAY = re.compile(r"\b(сегодня|послезавтра|завтра)\b", re.IGNORECASE)
     RE_IN_DAYS = re.compile(
-        r"\bчерез\s+(\d+|пару|одну|две|три)?\s*(дн[еяй]+|день|недел[июья]+)\b",
+        r"\bчерез\s+(\d+|пару|одну|один|две|два|три|четыре|пять|шесть|семь|восемь|девять|десять)?\s*"
+        r"(дн[еяй]+|день|недел[июья]+)\b",
         re.IGNORECASE
     )
     RE_WEEKDAY = re.compile(
@@ -49,7 +52,8 @@ class Date_Parser:
         re.IGNORECASE
     )
 
-    WORD_NUMBERS = {"пару": 2, "одну": 1, "две": 2, "три": 3}
+    WORD_NUMBERS = {"пару": 2, "одну": 1, "один": 1, "две": 2, "два": 2, "три": 3, "четыре": 4, "пять": 5,
+                    "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10}
     DAYS_IN_WEEK = 7
     MONTHS_IN_YEAR = 12
     MAX_DAY_IN_MONTH = 31
@@ -92,10 +96,7 @@ class Date_Parser:
         """
         Номер месяца по слову ("октября", "окт" -> 10)
         """
-        word = word.lower()
-        if word.startswith("ма"):
-            return 5
-        return self.MONTHS.get(word[:3])
+        return self.MONTHS.get(word.lower()[:3])
 
     def _find_time(self, text: str):
         """
@@ -303,7 +304,7 @@ class Message_Filters:
         """
         1. Меня упомянули через @username
         """
-        if self.my_username in msg["text"].lower():
+        if self.my_username and self.my_username in msg["text"].lower():
             return self.weights["mention_me"], f"упоминание {config.MY_USERNAME}"
         return None
 

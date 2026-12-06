@@ -5,7 +5,8 @@ import flet as ft
 
 import config
 import context
-from views.ui import MUTED, NAVY, TEAL, card, muted, snack, title
+from views import ui
+from views.ui import card, muted, snack, title
 
 
 class ProfileView(ft.Column):
@@ -27,9 +28,9 @@ class ProfileView(ft.Column):
                 page.overlay.remove(control)
         page.overlay.append(self.picker)
 
-        self.status = ft.Text(self.totals_text(), size=13, color=MUTED)
+        self.status = ft.Text(self.totals_text(), size=13, color=ui.MUTED)
         self.spinner = ft.ProgressRing(width=20, height=20, visible=False)
-        self.log = ft.Text("", size=12, selectable=True, font_family="Consolas, monospace", color=NAVY)
+        self.log = ft.Text("", size=12, selectable=True, font_family="Consolas, monospace", color=ui.NAVY)
         self.open_radar = ft.FilledButton("Открыть радар", visible=False,
                                           on_click=lambda e: page.go("/dashboard/radar"))
 
@@ -57,8 +58,9 @@ class ProfileView(ft.Column):
                         ft.OutlinedButton("Сменить пароль", on_click=self.change_password)],
                        spacing=10, wrap=True),
             ], spacing=8)),
+            self.appearance_card(),
             card(ft.Column([
-                ft.Text("Данные для анализа", size=16, weight=ft.FontWeight.W_600, color=NAVY),
+                ft.Text("Данные для анализа", size=16, weight=ft.FontWeight.W_600, color=ui.NAVY),
                 muted("Загрузите result.json из Telegram Desktop: меню чата → «Экспорт истории чата» → "
                       "формат «Машиночитаемый JSON». Повторная загрузка дублей не создаёт.", 13),
                 ft.Row([ft.FilledButton("Выбрать result.json", icon="upload_file", on_click=self.pick),
@@ -66,7 +68,7 @@ class ProfileView(ft.Column):
                 self.status, self.log,
             ], spacing=10)),
             card(ft.Column([
-                ft.Text("Telegram API (необязательно)", size=16, weight=ft.FontWeight.W_600, color=NAVY),
+                ft.Text("Telegram API (необязательно)", size=16, weight=ft.FontWeight.W_600, color=ui.NAVY),
                 muted("Сейчас приложение работает с экспортом чата, ключи не нужны. Они понадобятся для "
                       "подключения к аккаунту напрямую. Получить их можно на my.telegram.org. "
                       "Значения хранятся в локальной базе без шифрования.", 13),
@@ -75,8 +77,31 @@ class ProfileView(ft.Column):
             ], spacing=10)),
         ]
 
+    def appearance_card(self) -> ft.Control:
+        """
+        Выбор темы: светлая, тёмная или как в системе, и цвет акцента. Выбор запоминается в браузере
+        """
+        mode, accent = ui.saved_theme(self.app_page)
+        modes = ft.SegmentedButton(
+            selected={mode}, allow_empty_selection=False,
+            segments=[ft.Segment(value=key, label=ft.Text(label)) for key, label in ui.THEME_MODES.items()],
+            on_change=lambda e: ui.set_theme(self.app_page, mode=next(iter(e.control.selected))))
+        swatches = ft.Row([
+            ft.Container(width=34, height=34, border_radius=17, bgcolor=colors[1 if ui.is_dark(self.app_page) else 0],
+                         tooltip=label, ink=True,
+                         border=ft.border.all(3, ui.NAVY) if key == accent else ft.border.all(1, ui.LINE),
+                         on_click=lambda e, k=key: ui.set_theme(self.app_page, accent=k))
+            for key, (label, *colors) in ui.ACCENTS.items()], spacing=10)
+        return card(ft.Column([
+            ft.Text("Оформление", size=16, weight=ft.FontWeight.W_600, color=ui.NAVY),
+            muted("Тема и цвет акцента запоминаются в этом браузере. Режим «Как в системе» берёт тему "
+                  "операционной системы при открытии страницы.", 13),
+            ft.Row([muted("Тема", 13), modes], spacing=14, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Row([muted("Акцент", 13), swatches], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=12))
+
     def info_row(self, label: str, value: str) -> ft.Row:
-        return ft.Row([ft.Container(muted(label, 13), width=150), ft.Text(value, size=14, color=NAVY)])
+        return ft.Row([ft.Container(muted(label, 13), width=150), ft.Text(value, size=14, color=ui.NAVY)])
 
     def totals_text(self) -> str:
         totals = context.radar.totals()

@@ -288,13 +288,14 @@ class Telegram_DB:
         """
         Поиск по тексту без учёта регистра
         """
+        escaped = text.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         self.cursor.execute(f'''
             SELECT id, date, {PLACE_SQL}, sender, text, score
             FROM messages
-            WHERE py_lower(text) LIKE ?
+            WHERE py_lower(text) LIKE ? ESCAPE '\\'
             ORDER BY date DESC
             LIMIT ?;
-        ''', (f"%{text.lower()}%", limit))
+        ''', (f"%{escaped}%", limit))
         return self.cursor.fetchall()
 
     def get_senders(self, min_score: int, limit: int = config.LIST_LIMIT):

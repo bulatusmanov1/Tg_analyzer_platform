@@ -2,6 +2,7 @@ import base64
 import contextlib
 import io
 import re
+import sqlite3
 from datetime import datetime, timedelta
 
 from matplotlib.figure import Figure
@@ -51,8 +52,11 @@ class RadarService:
         Импорт result.json. Возвращает (успех, лог). Разбор ошибок уже есть в TG_Radar.cmd_import — берём его вывод
         """
         buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), self.radar() as radar:
-            radar.cmd_import([path])
+        try:
+            with contextlib.redirect_stdout(buffer), self.radar() as radar:
+                radar.cmd_import([path])
+        except sqlite3.Error:
+            return False, "Не удалось сохранить данные: база занята другим процессом или повреждена. Повторите попытку"
         log = buffer.getvalue().strip()
         return "Оценено новых сообщений" in log, log
 
@@ -88,6 +92,7 @@ class RadarService:
         }
 
     def important(self, days: int) -> list[dict]:
+        days = min(days, config.MAX_IMPORTANT_DAYS)
         with self.radar() as radar:
             last = radar.db.get_last_date()
             if last is None:
@@ -154,7 +159,7 @@ class RadarService:
             return radar.db.mark_deadline_done(deadline_id)
 
     # ---------- визуализация ----------
-    def stats(self) -> dict | None:
+    def stats(self, dark: bool = False) -> dict | None:
         """
         Четыре графика из команды stats (в виде PNG в base64 для ft.Image) + сравнение последнего дня со средним
         """
@@ -171,6 +176,14 @@ class RadarService:
 
         fig = Figure(figsize=(14, 9), dpi=100)
         ax1, ax2, ax3, ax4 = fig.subplots(2, 2).flatten()
+        if dark:  # график рисуется картинкой, поэтому цвета темы задаём здесь
+            fig.patch.set_facecolor("#1A222E")
+            for ax in (ax1, ax2, ax3, ax4):
+                ax.set_facecolor("#1A222E")
+                ax.tick_params(colors="#C9D3E3")
+                ax.title.set_color("#E6EAF2")
+                for spine in ax.spines.values():
+                    spine.set_color("#44546C")
         days = [row[0][5:] for row in by_day]
         ax1.plot(days, [row[1] for row in by_day], marker="o", label="все")
         ax1.plot(days, [row[2] or 0 for row in by_day], marker="o", color="crimson", label="важные")
@@ -193,9 +206,16 @@ class RadarService:
         ax4.bar(range(24), [by_hour.get(hour, 0) for hour in range(24)])
         ax4.set_xticks(range(24))
         ax4.set_title("Активность по часам")
+        if dark:
+            for ax in (ax1, ax2, ax3):
+                legend = ax.get_legend()
+                legend.get_frame().set_facecolor("#1A222E")
+                legend.get_frame().set_edgecolor("#44546C")
+                for text in legend.get_texts():
+                    text.set_color("#E6EAF2")
         fig.tight_layout()
         buffer = io.BytesIO()
-        fig.savefig(buffer, format="png")
+        fig.savefig(buffer, format="png", facecolor=fig.get_facecolor())
 
         counts = [row[1] for row in by_day]
         benchmark = None

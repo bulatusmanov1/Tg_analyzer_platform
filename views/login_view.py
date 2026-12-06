@@ -1,7 +1,8 @@
 import flet as ft
 
 import context
-from views.ui import NAVY, PAPER, TEAL, muted, title, card
+from views import ui
+from views.ui import muted, title, card
 
 
 class LoginView(ft.Container):
@@ -15,7 +16,7 @@ class LoginView(ft.Container):
         self.app_page = page
         self.register_mode = False
         self.expand = True
-        self.bgcolor = PAPER
+        self.bgcolor = ui.PAPER
         self.alignment = ft.alignment.center
 
         self.name = ft.TextField(label="Имя", visible=False, on_submit=self.submit)

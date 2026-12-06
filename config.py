@@ -158,3 +158,8 @@ TEXT_WIDTH = 90
 SHORT_TEXT_WIDTH = 60
 PLACE_WIDTH = 35
 NAME_WIDTH = 20
+
+"""
+Верхняя граница периода в «Важном» (дней): защита от слишком больших значений
+"""
+MAX_IMPORTANT_DAYS = 3650
